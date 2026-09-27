@@ -224,6 +224,8 @@ const T6000: PlatformProfile = PlatformProfile {
         bag_type: 0x20000,
         arg: 0,
     },
+    // M1 Pro follows T8103 here too: the 13.5-era key store, variant-5 create.
+    key_store: KeyStore::Variant5,
 };
 
 static_assert!(T8103.shmem_capacity == 0x30000);
