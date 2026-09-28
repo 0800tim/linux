@@ -33,7 +33,11 @@ impl SepData {
 
         match err as u16 {
             crate::sbio::SBIO_STATUS_OK => {
-                dev_info!(self.dev, "sbio: {} ok, {} bytes\n", op.name, done.payload.len());
+                if done.payload.len() > 0 && done.payload.len() <= 64 {
+                    dev_info!(self.dev, "sbio: {} ok, {} bytes: {:02x?}\n", op.name, done.payload.len(), &done.payload[..]);
+                } else {
+                    dev_info!(self.dev, "sbio: {} ok, {} bytes\n", op.name, done.payload.len());
+                }
                 SbioOutcome::Ok(done.payload)
             }
             crate::sbio::SBIO_STATUS_PREREQUISITE => {
@@ -404,8 +408,31 @@ impl SepData {
             Ok(done) if done.status.answered() == Some(crate::sbio::SBIO_STATUS_ALREADY_ACTIVE) => {
                 dev_warn!(
                     self.dev,
-                    "sbio: BEGIN_ENROL answered 0x101 (already active); continuing as if the enrolment opened\n"
+                    "sbio: BEGIN_ENROL answered 0x101 (already active); probing variants, then continuing as if the enrolment opened\n"
                 );
+                // Diagnostic probes (j293 / macOS 15 sepOS): does the status
+                // move with the auth type, the token, or the body length?
+                let zero = [0u8; SKS_AUTH_TOKEN_LEN];
+                let probes: [(&str, u32, &[u8; SKS_AUTH_TOKEN_LEN], usize); 4] = [
+                    ("type0 acm 48B", crate::sbio::BE_AUTH_TYPE_ACM_CONTEXT, &acm_handle, 0x30),
+                    ("type1 zero-token 68B", 1, &zero, crate::sbio::SBIO_BEGIN_ENROL_LEN),
+                    ("type1 zero-token 48B", 1, &zero, 0x30),
+                    ("type0 zero-token 68B", crate::sbio::BE_AUTH_TYPE_ACM_CONTEXT, &zero, crate::sbio::SBIO_BEGIN_ENROL_LEN),
+                ];
+                for (label, auth_type, token, len) in probes {
+                    let mut probe = crate::sbio::sbio_begin_enrol(user, auth_type, token);
+                    probe.payload_len = len;
+                    match self.sbio_transfer(&probe) {
+                        Ok(d) => dev_warn!(
+                            self.dev,
+                            "sbio: BEGIN_ENROL probe [{}] -> status {:?}, payload {} bytes\n",
+                            label,
+                            d.status.answered(),
+                            d.payload.len()
+                        ),
+                        Err(e) => dev_warn!(self.dev, "sbio: BEGIN_ENROL probe [{}] -> transfer error {:?}\n", label, e),
+                    }
+                }
                 self.enrol_open.store(true, Relaxed);
                 Some(OpenEnrolment {
                     sep: self,
