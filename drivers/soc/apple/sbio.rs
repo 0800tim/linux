@@ -410,27 +410,43 @@ impl SepData {
                     self.dev,
                     "sbio: BEGIN_ENROL answered 0x101 (already active); probing variants, then continuing as if the enrolment opened\n"
                 );
-                // Diagnostic probes (j293 / macOS 15 sepOS): does the status
-                // move with the auth type, the token, or the body length?
-                let zero = [0u8; SKS_AUTH_TOKEN_LEN];
-                let probes: [(&str, u32, &[u8; SKS_AUTH_TOKEN_LEN], usize); 4] = [
-                    ("type0 acm 48B", crate::sbio::BE_AUTH_TYPE_ACM_CONTEXT, &acm_handle, 0x30),
-                    ("type1 zero-token 68B", 1, &zero, crate::sbio::SBIO_BEGIN_ENROL_LEN),
-                    ("type1 zero-token 48B", 1, &zero, 0x30),
-                    ("type0 zero-token 68B", crate::sbio::BE_AUTH_TYPE_ACM_CONTEXT, &zero, crate::sbio::SBIO_BEGIN_ENROL_LEN),
-                ];
-                for (label, auth_type, token, len) in probes {
-                    let mut probe = crate::sbio::sbio_begin_enrol(user, auth_type, token);
-                    probe.payload_len = len;
+                // Diagnostic probes (j293 / macOS 15 sepOS). Round 1 showed the
+                // status depends only on body length (48 -> 0x16, 68 -> 0x101) and
+                // ignores auth type and token. Round 2: sweep the length, then try
+                // real contents for the 20 bytes at 0x30 the old code called the
+                // selector.
+                for len in [0x30usize, 0x34, 0x38, 0x3c, 0x40, 0x44, 0x48, 0x50, 0x60, 0x80] {
+                    let mut probe = crate::sbio::sbio_begin_enrol(user, crate::sbio::BE_AUTH_TYPE_ACM_CONTEXT, &acm_handle);
+                    probe.payload_len = len.min(SBIO_MAX_PAYLOAD);
                     match self.sbio_transfer(&probe) {
-                        Ok(d) => dev_warn!(
-                            self.dev,
-                            "sbio: BEGIN_ENROL probe [{}] -> status {:?}, payload {} bytes\n",
-                            label,
-                            d.status.answered(),
-                            d.payload.len()
-                        ),
-                        Err(e) => dev_warn!(self.dev, "sbio: BEGIN_ENROL probe [{}] -> transfer error {:?}\n", label, e),
+                        Ok(d) => dev_warn!(self.dev, "sbio: BEGIN_ENROL len-probe {:#x} -> status {:?}\n", probe.payload_len, d.status.answered()),
+                        Err(e) => dev_warn!(self.dev, "sbio: BEGIN_ENROL len-probe {:#x} -> transfer error {:?}\n", probe.payload_len, e),
+                    }
+                }
+                let ident_uuid: Option<[u8; keybag::UUID_LEN]> = match keybag::read(keybag::Slot::Identity) {
+                    Ok(keybag::State::Present(stored)) => Some(*stored.uuid()),
+                    _ => None,
+                };
+                let mut fills: [( &str, [u8; 20]); 5] = [
+                    ("identity-uuid", [0u8; 20]),
+                    ("user-id-1000", [0u8; 20]),
+                    ("acm-handle", [0u8; 20]),
+                    ("all-ff", [0xffu8; 20]),
+                    ("user-id+uuid", [0u8; 20]),
+                ];
+                if let Some(u) = ident_uuid {
+                    fills[0].1[..16].copy_from_slice(&u);
+                    fills[4].1[..4].copy_from_slice(&user.value().to_le_bytes());
+                    fills[4].1[4..20].copy_from_slice(&u);
+                }
+                fills[1].1[..4].copy_from_slice(&user.value().to_le_bytes());
+                fills[2].1[..16].copy_from_slice(&acm_handle);
+                for (label, fill) in fills.iter() {
+                    let mut probe = crate::sbio::sbio_begin_enrol(user, crate::sbio::BE_AUTH_TYPE_ACM_CONTEXT, &acm_handle);
+                    probe.payload[0x30..0x44].copy_from_slice(fill);
+                    match self.sbio_transfer(&probe) {
+                        Ok(d) => dev_warn!(self.dev, "sbio: BEGIN_ENROL selector-probe [{}] -> status {:?}, payload {} bytes\n", label, d.status.answered(), d.payload.len()),
+                        Err(e) => dev_warn!(self.dev, "sbio: BEGIN_ENROL selector-probe [{}] -> transfer error {:?}\n", label, e),
                     }
                 }
                 self.enrol_open.store(true, Relaxed);
