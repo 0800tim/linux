@@ -835,6 +835,30 @@ impl SepData {
         self.register_ool(&self.ool_sbio)?;
 
         self.sbio_ready.store(true, Relaxed);
+        if matches!(self.profile.key_store, profile::KeyStore::Sepos13 { .. }) {
+            // 22G74 AppleMesaSEPDriver::initSbioCommunication sends 0x73
+            // with u32(1) before its first ordinary SBIO transaction.
+            // Without it, J313 can complete sensor setup and authenticate
+            // its SCRD context but rejects BEGIN_ENROL. Buffer readiness is
+            // required by this transaction; revoke it if initialization fails.
+            let result = self.sbio_transfer_raw(0x73, c"INIT_SBIO_COMMUNICATION", &1u32.to_le_bytes());
+            match result {
+                Ok(done) if done.status.is_ok() && done.payload.is_empty() => {
+                    dev_info!(self.dev, "sbio: native 13.5 communication initialization accepted\n");
+                }
+                Ok(done) => {
+                    self.sbio_ready.store(false, Relaxed);
+                    dev_err!(self.dev, "sbio: communication init refused, status {} response {}; aborting Touch ID setup\n",
+                        done.status, done.payload.len());
+                    return Err(EIO);
+                }
+                Err(e) => {
+                    self.sbio_ready.store(false, Relaxed);
+                    dev_err!(self.dev, "sbio: communication init transport failed {:?}; aborting Touch ID setup\n", e);
+                    return Err(e);
+                }
+            }
+        }
         Ok(())
     }
 
