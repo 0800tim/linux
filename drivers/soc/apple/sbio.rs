@@ -388,6 +388,27 @@ impl SepData {
             );
             return None;
         };
+        // The identity session is unlocked once at activation and its result was
+        // discarded. Enrolment on this M1 is refused with 0x101 ("already
+        // active" — proved by COMPLETE_INIT answering 0x101 on a second call),
+        // which no sbio-side state change clears. Re-assert the unlock here,
+        // immediately before the open, and say whether the enclave took it.
+        if let Ok(keybag::State::Present(stored)) = keybag::read(keybag::Slot::Identity) {
+            if let Some(du) = crate::sks::DesignateUser::new(SBIO_PROBE_USER_ID) {
+                let special = du.special_handle();
+                let unlocked = self
+                    .sks_step(crate::sks::SKS_LOCK_STATE_NAME, |healthy| {
+                        self.sks_req_unlock_special(special, stored.secret(), healthy)
+                    })
+                    .is_some();
+                dev_info!(
+                    self.dev,
+                    "identity session unlock (pre-enrol): {}\n",
+                    if unlocked { "accepted" } else { "REFUSED or not sent" }
+                );
+            }
+        }
+
         let op =
             crate::sbio::sbio_begin_enrol(user, crate::sbio::BE_AUTH_TYPE_ACM_CONTEXT, &acm_handle);
 
@@ -2391,9 +2412,16 @@ impl SepData {
             if let Some(user) = crate::sks::DesignateUser::new(SBIO_PROBE_USER_ID) {
                 let special = user.special_handle();
                 if let Ok(keybag::State::Present(stored)) = keybag::read(keybag::Slot::Identity) {
-                    let _ = self.sks_step(crate::sks::SKS_LOCK_STATE_NAME, |healthy| {
-                        self.sks_req_unlock_special(special, stored.secret(), healthy)
-                    });
+                    let unlocked = self
+                        .sks_step(crate::sks::SKS_LOCK_STATE_NAME, |healthy| {
+                            self.sks_req_unlock_special(special, stored.secret(), healthy)
+                        })
+                        .is_some();
+                    dev_info!(
+                        self.dev,
+                        "identity session unlock (activation): {}\n",
+                        if unlocked { "accepted" } else { "REFUSED or not sent" }
+                    );
                 }
             }
         }
