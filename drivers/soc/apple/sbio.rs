@@ -387,15 +387,44 @@ impl SepData {
         let op =
             crate::sbio::sbio_begin_enrol(user, crate::sbio::BE_AUTH_TYPE_ACM_CONTEXT, &acm_handle);
 
-        match self.sbio_call(&op) {
-            SbioOutcome::Ok(_payload) => {
+        match self.sbio_transfer(&op) {
+            Ok(done) if done.status.is_ok() => {
+                dev_info!(self.dev, "sbio: BEGIN_ENROL ok, {} bytes\n", done.payload.len());
                 self.enrol_open.store(true, Relaxed);
                 Some(OpenEnrolment {
                     sep: self,
                     armed: true,
                 })
             }
-            _ => None,
+            // Experiment (j293, macOS 15 sepOS): every M1 so far gets 0x101
+            // here. The driver already reads 0x101 on a 0x6d load as "already
+            // active", a success. Try the same reading for BEGIN_ENROL and let
+            // the per-capture operations say whether an enrolment is really
+            // open.
+            Ok(done) if done.status.answered() == Some(crate::sbio::SBIO_STATUS_ALREADY_ACTIVE) => {
+                dev_warn!(
+                    self.dev,
+                    "sbio: BEGIN_ENROL answered 0x101 (already active); continuing as if the enrolment opened\n"
+                );
+                self.enrol_open.store(true, Relaxed);
+                Some(OpenEnrolment {
+                    sep: self,
+                    armed: true,
+                })
+            }
+            Ok(done) => {
+                dev_err!(
+                    self.dev,
+                    "sbio: BEGIN_ENROL refused: status {:?}, payload {} bytes\n",
+                    done.status.answered(),
+                    done.payload.len()
+                );
+                None
+            }
+            Err(e) => {
+                dev_err!(self.dev, "sbio: BEGIN_ENROL transfer failed: {:?}\n", e);
+                None
+            }
         }
     }
 
