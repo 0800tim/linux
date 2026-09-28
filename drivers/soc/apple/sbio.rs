@@ -32,7 +32,10 @@ impl SepData {
         };
 
         match err as u16 {
-            crate::sbio::SBIO_STATUS_OK => SbioOutcome::Ok(done.payload),
+            crate::sbio::SBIO_STATUS_OK => {
+                dev_info!(self.dev, "sbio: {} ok, {} bytes\n", op.name, done.payload.len());
+                SbioOutcome::Ok(done.payload)
+            }
             crate::sbio::SBIO_STATUS_PREREQUISITE => {
                 dev_err!(self.dev, "sbio: {} refused: status {:#x} (prerequisite missing)\n", op.name, err);
                 SbioOutcome::PrerequisiteMissing
@@ -50,7 +53,10 @@ impl SepData {
 
     fn sbio_relay(&self, relay: &crate::sbio::SbioRelay<'_>) -> Option<KVec<u8>> {
         match self.sbio_transfer_raw(relay.opcode(), relay.name(), relay.payload()) {
-            Ok(done) if done.status.is_ok() => Some(done.payload),
+            Ok(done) if done.status.is_ok() => {
+                dev_info!(self.dev, "sbio: relay {} ok, {} bytes\n", relay.name(), done.payload.len());
+                Some(done.payload)
+            }
             Ok(done) => {
                 dev_err!(self.dev, "sbio: relay {} (opcode {:#x}) refused: status {:?}\n", relay.name(), relay.opcode(), done.status.answered());
                 None
@@ -349,6 +355,7 @@ impl SepData {
     }
 
     fn begin_enrolment_on_enclave(&self) -> Option<OpenEnrolment<'_>> {
+        dev_info!(self.dev, "enrol: begin_enrolment_on_enclave\n");
         if self.enrol_open.load(Relaxed) {
             self.enrol_open.store(false, Relaxed);
             let _ = self.sbio_call(&crate::sbio::sbio_cancel_operation());
@@ -1268,6 +1275,7 @@ impl SepData {
     }
 
     fn wake_sensor(&self) -> Option<PatchLoaded> {
+        dev_info!(self.dev, "sensor bring-up: wake_sensor\n");
         let _source = sensor::power_source();
         let cycled = sensor::power_cycle();
         if !sensor::cs_timing().is_hardware() {
@@ -1328,6 +1336,7 @@ impl SepData {
     }
 
     fn calibrate_sensor(&self) -> bool {
+        dev_info!(self.dev, "sensor bring-up: calibrate_sensor\n");
         // The blob is per-device factory data, so its name is board data: take
         // it from the sensor node's firmware-name, falling back to the default.
         let name = sensor::firmware_name().unwrap_or(CALIBRATION_FIRMWARE);
@@ -1396,6 +1405,7 @@ impl SepData {
     }
 
     fn complete_bringup(&self, patch: PatchLoaded) -> bool {
+        dev_info!(self.dev, "sensor bring-up: complete_bringup\n");
         let Some(params) = self.apply_sensor_parameters() else {
             return false;
         };
@@ -1501,6 +1511,7 @@ impl SepData {
     }
 
     fn establish_session(&self) -> bool {
+        dev_info!(self.dev, "sensor bring-up: establish_session\n");
         let share = match self.sbio_call(&crate::sbio::sbio_request_session_share()) {
             SbioOutcome::Ok(sh) => sh,
             SbioOutcome::Status16 => {
