@@ -111,6 +111,15 @@
 &mesa {
 	status = "okay";
 	enable-gpios = <&pinctrl_ap 108 GPIO_ACTIVE_HIGH>;
+	/*
+	 * SPI mode 2 (CPOL=1, CPHA=0). t8103.dtsi sets spi-cpha alone, which is
+	 * mode 1; this sensor answers only in mode 2 on J293 -- in mode 1 the
+	 * device view never populates, so the identity count stays 0, the
+	 * catacomb restore is refused and every match is declined before the
+	 * sensor is touched. Verified on a J293 with a macOS 15 sepOS.
+	 */
+	/delete-property/ spi-cpha;
+	spi-cpol;
 	spi-cs-setup-delay-ns = <20>;
 	spi-cs-hold-delay-ns = <20>;
 	/*
